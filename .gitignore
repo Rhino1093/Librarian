@@ -1,0 +1,17 @@
+# Python bytecode
+__pycache__/
+*.pyc
+
+# PyInstaller output - regenerate with build_exe.ps1
+build/
+dist/
+*.spec
+
+# Local virtualenv used by build_exe.ps1
+venv/
+
+# Runtime data never lives in the repo (it's in %LOCALAPPDATA%\Librarian),
+# but keep stray copies out if someone points LIBRARIAN_HOME here.
+*.db
+logs/
+staging/
