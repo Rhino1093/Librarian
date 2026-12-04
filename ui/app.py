@@ -131,7 +131,10 @@ class LibrarianApp:
             ok, message = scheduler.register(*hour_minute)
             log.info("Daily run task %s: %s", "repaired" if ok else "could not be repaired", message)
             status = scheduler.status()
-        self.root.after(0, lambda: self._show_schedule(status))
+        # Via the event queue, not root.after(): this runs on a worker thread,
+        # possibly before mainloop() has started, when Tk calls from another
+        # thread raise 'main thread is not in main loop'.
+        self._events.put({'type': 'call', 'fn': lambda: self._show_schedule(status)})
 
     def _show_schedule(self, status):
         """Header text for the schedule."""
@@ -374,6 +377,8 @@ class LibrarianApp:
                     self.progress.config(value=0)
                 elif kind == 'file_progress' and event.get('total'):
                     self.progress.config(value=100 * event['done'] / event['total'])
+                elif kind == 'call':
+                    event['fn']()
                 elif kind == 'crash':
                     messagebox.showerror("Run failed", f"The run stopped unexpectedly:\n\n{event['error']}\n\n"
                                          "Use 'Export Diagnostics' and send the file for help.", parent=self.root)
