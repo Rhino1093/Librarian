@@ -336,6 +336,144 @@ class MoveTests(EngineTestCase):
         self.assertFalse(src_file.exists())
 
 
+class ReviewRegressionTests(EngineTestCase):
+    """One test per data-loss / corruption scenario found in code review."""
+
+    def test_copy_rule_edited_to_move_elsewhere_delivers_before_deleting(self):
+        make_file(self.src / "a.mp4")
+        rule = self.rule(destination=str(self.tmp / "A"))
+        self.run_rule(rule)
+        rule.action, rule.destination = "move", str(self.tmp / "B")
+        result = self.run_rule(rule)
+        self.assertEqual(result.moved, 1)
+        self.assertTrue((self.tmp / "B" / "a.mp4").exists(), "source deleted without reaching the new destination")
+
+    def test_copy_rule_with_new_destination_copies_again(self):
+        make_file(self.src / "a.nwd")
+        rule = self.rule(destination=str(self.tmp / "A"))
+        self.run_rule(rule)
+        rule.destination = str(self.tmp / "B")
+        self.assertEqual(self.run_rule(rule).copied, 1)
+        self.assertTrue((self.tmp / "B" / "a.nwd").exists())
+
+    def test_unfinished_move_destination_is_reserved(self):
+        x = make_file(self.src / "x-20261201_0900.mp4", fill=b"X")
+        rule = self.rule(action="move", rename="{date}", on_conflict="overwrite")
+        os.chmod(x, 0o444)
+        self.run_rule(rule)                      # copied, original not deleted
+        os.chmod(x, 0o666)
+        make_file(self.src / "y-20261201_1000.mp4", mtime=HOUR_AGO + 60, fill=b"Y")
+        result = self.run_rule(rule)
+        self.assertEqual((self.dst / "2026-12-01.mp4").read_bytes()[:1], b"X", "X was overwritten")
+        self.assertTrue((self.src / "y-20261201_1000.mp4").exists(), "Y deleted without a home")
+        self.assertEqual((result.moved, result.failed), (1, 1))
+
+    def test_two_rules_cannot_write_the_same_destination(self):
+        (self.tmp / "src2").mkdir()
+        make_file(self.src / "same.nwd", fill=b"A")
+        make_file(self.tmp / "src2" / "same.nwd", mtime=HOUR_AGO + 600, fill=b"B")
+        rule_a = self.rule(name="A", action="move", on_conflict="overwrite_if_newer")
+        rule_b = self.rule(name="B", source=str(self.tmp / "src2"), action="move", on_conflict="overwrite_if_newer")
+        a, b = self.engine().run([rule_a, rule_b])
+        self.assertEqual((a.moved, b.failed), (1, 1))
+        self.assertEqual((self.dst / "same.nwd").read_bytes()[:1], b"A")
+        self.assertTrue((self.tmp / "src2" / "same.nwd").exists())
+
+    def test_same_folder_rename_never_overwrites_a_sibling(self):
+        make_file(self.src / "2026-12-01.mp4", fill=b"1")
+        make_file(self.src / "a_20261201_1500.mp4", mtime=HOUR_AGO + 600, fill=b"2")
+        self.run_rule(self.rule(destination=str(self.src), action="move", rename="{date}",
+                                on_conflict="overwrite_if_newer"))
+        self.assertEqual((self.src / "2026-12-01.mp4").read_bytes()[:1], b"1")
+        self.assertTrue((self.src / "a_20261201_1500.mp4").exists())
+
+    def test_finish_move_keeps_source_edited_after_planning(self):
+        x = make_file(self.src / "a.mp4")
+        rule = self.rule(action="move")
+        os.chmod(x, 0o444)
+        self.run_rule(rule)
+        os.chmod(x, 0o666)
+        engine = self.engine()
+        plan = engine.plan(rule)
+        self.assertTrue(plan.actions[0].finish_move)
+        make_file(x, size=300 * 1024, fill=b"E")  # user saves an edit mid-run
+        engine.execute(plan, "t", "test")
+        self.assertTrue(x.exists(), "edited original was deleted")
+
+    def test_replace_skipped_if_destination_changed_after_planning(self):
+        make_file(self.src / "a.nwd", mtime=HOUR_AGO + 600, fill=b"S")
+        dest = make_file(self.dst / "a.nwd", size=300 * 1024, fill=b"D")
+        engine = self.engine()
+        plan = engine.plan(self.rule(on_conflict="overwrite_if_newer"))
+        self.assertTrue(plan.actions[0].replace)
+        make_file(dest, size=400 * 1024, mtime=time.time(), fill=b"N")  # colleague's newer version
+        result = engine.execute(plan, "t", "test")
+        self.assertEqual(result.failed, 1)
+        self.assertEqual(dest.read_bytes()[:1], b"N")
+
+    def test_lookalike_destination_not_trusted_for_move(self):
+        make_file(self.src / "a.mp4", fill=b"1")
+        make_file(self.dst / "a.mp4", fill=b"2")   # same name, size, mtime - different bytes
+        result = self.run_rule(self.rule(action="move"))
+        self.assertEqual(result.failed, 1)
+        self.assertTrue((self.src / "a.mp4").exists())
+        self.assertEqual((self.dst / "a.mp4").read_bytes()[:1], b"2")
+
+    def test_failed_rename_into_place_leaves_no_partial_file(self):
+        from unittest import mock
+        make_file(self.src / "a.nwd")
+        with mock.patch("librarian.engine.os.replace", side_effect=PermissionError(13, "locked")):
+            result = self.run_rule(self.rule())
+        self.assertEqual(result.failed, 1)
+        self.assertFalse((self.dst / "a.nwd").exists())
+        self.assertEqual(list(self.staging.iterdir()), [])
+
+    def test_rule_never_feeds_on_its_own_output(self):
+        make_file(self.src / "a.mp4")
+        rule = self.rule(destination=str(self.src), rename="{name} copy")
+        for _ in range(3):
+            self.run_rule(rule)
+        self.assertEqual(sorted(p.name for p in self.src.iterdir()), ["a copy.mp4", "a.mp4"])
+
+    def test_junction_loops_not_followed(self):
+        import subprocess
+        make_file(self.src / "a.nwd")
+        link = self.src / "loop"
+        made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(self.src)],
+                              capture_output=True).returncode == 0
+        if not made:
+            self.skipTest("couldn't create a junction here")
+        try:
+            result = self.run_rule(self.rule(include_subfolders=True, keep_subfolders=True))
+            self.assertEqual(result.copied, 1)
+        finally:
+            os.rmdir(link)
+
+
+class NamingReviewTests(unittest.TestCase):
+    """Date parsing cases found in code review."""
+
+    M = datetime(2000, 1, 1, 7, 8)
+
+    def test_word_starting_with_z_is_not_utc(self):
+        self.assertEqual(naming.file_date("Recording 20261201_195908 Zoom.mp4", self.M)[0],
+                         datetime(2026, 12, 1, 19, 59, 8))
+        self.assertEqual(naming.file_date("x_20261201_1959Zone B.mp4", self.M)[0], datetime(2026, 12, 1, 19, 59))
+
+    def test_sequence_number_is_not_a_time(self):
+        self.assertEqual(naming.file_date("Invoice 20261201-0042.pdf", self.M)[0], datetime(2026, 12, 1, 7, 8))
+
+    def test_later_stamp_found_after_a_fake_one(self):
+        when, _ = naming.file_date("Proj 99999999_123456 - 20261201_195908.mp4", self.M)
+        self.assertEqual(when, datetime(2026, 12, 1, 19, 59, 8))
+
+    def test_zoom_gmt_prefix_is_utc(self):
+        when, source = naming.file_date("GMT20261201-195908_Recording.mp4", self.M)
+        expected = datetime(2026, 12, 1, 19, 59, 8, tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+        self.assertEqual(when, expected)
+        self.assertIn("UTC", source)
+
+
 class SystemTests(unittest.TestCase):
     def test_run_lock_is_exclusive(self):
         lock_path = Path(_SCRATCH_HOME) / "test.lock"

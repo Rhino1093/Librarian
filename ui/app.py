@@ -447,7 +447,9 @@ class LibrarianApp:
                                        "A run is still going. Stop it and close?", parent=self.root):
                 return
             self._stop.set()
-            self._worker.join(timeout=10)
+            # Stop is checked between 8 MB chunks; reading one chunk of an online-only
+            # file can take a while on a slow connection, so allow time to clean up.
+            self._worker.join(timeout=30)
         self.root.destroy()
 
     def run(self):

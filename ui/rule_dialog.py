@@ -190,7 +190,8 @@ class RuleDialog:
         tk.Entry(parent, textvariable=self.vars[key], **entry_options()).grid(row=row, column=1, sticky='ew', pady=3)
         FlatButton(parent, text="Browse...", tier='neutral', compact=True,
                    command=lambda: self._browse(key)).grid(row=row, column=2, padx=(6, 0))
-        hint = make_label(parent, "", muted=True, size=8)
+        # wraplength keeps a deep ACC path from stretching the whole dialog.
+        hint = make_label(parent, "", muted=True, size=8, wraplength=560, justify='left')
         hint.grid(row=row + 1, column=1, sticky='w')
 
         def refresh(*_):

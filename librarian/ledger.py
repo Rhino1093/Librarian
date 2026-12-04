@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS handled (
     dest_path   TEXT NOT NULL,
     action      TEXT NOT NULL,
     handled_at  TEXT NOT NULL,
+    fingerprint TEXT,
     PRIMARY KEY (rule_id, source_path)
 );
 CREATE TABLE IF NOT EXISTS runs (
@@ -57,8 +58,15 @@ class Ledger:
     def __init__(self, path: Optional[Path] = None):
         """Open (creating if needed) the database."""
         self.path = Path(path) if path else paths.data_dir() / "state.db"
-        with closing(self._connect()) as db:
+        with closing(self._connect()) as db, db:
             db.executescript(_SCHEMA)
+            # Upgrade databases created before 'fingerprint' existed. Old rows
+            # get NULL, which never matches, so those files are simply
+            # re-checked against the destination once - safe, not lossy.
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(handled)")}
+            if "fingerprint" not in columns:
+                db.execute("ALTER TABLE handled ADD COLUMN fingerprint TEXT")
+            db.execute("CREATE INDEX IF NOT EXISTS handled_by_dest ON handled (rule_id, dest_path)")
 
     def _connect(self) -> sqlite3.Connection:
         """A connection that waits up to 30 s for the other process's write lock."""
@@ -80,14 +88,32 @@ class Ledger:
             ).fetchone()
 
     def mark_handled(self, rule_id: str, source_path: str, size: int, mtime_ns: int,
-                     dest_path: str, action: str) -> None:
-        """Remember that this exact version of the file has been dealt with."""
+                     dest_path: str, action: str, fingerprint: str) -> None:
+        """Remember that this exact version of the file has been dealt with.
+
+        fingerprint captures the rule settings that decided where the file went
+        (see engine.rule_fingerprint). If the user later edits those settings,
+        the record stops matching - otherwise a copy rule edited into a move
+        rule would delete originals on the strength of copies made elsewhere.
+        """
         with closing(self._connect()) as db, db:
             db.execute(
-                "INSERT OR REPLACE INTO handled VALUES (?,?,?,?,?,?,?)",
+                "INSERT OR REPLACE INTO handled (rule_id, source_path, size, mtime_ns, dest_path,"
+                " action, handled_at, fingerprint) VALUES (?,?,?,?,?,?,?,?)",
                 (rule_id, self._key(source_path), size, mtime_ns, dest_path, action,
-                 datetime.now().isoformat(timespec="seconds")),
+                 datetime.now().isoformat(timespec="seconds"), fingerprint),
             )
+
+    def outputs(self, rule_id: str) -> set:
+        """Lower-cased paths of every file this rule has written.
+
+        Used to stop a rule from picking up its own output when the destination
+        is (inside) the source - otherwise "{name} copy" in the same folder
+        would make "a copy copy copy.mp4" one run at a time.
+        """
+        with closing(self._connect()) as db:
+            rows = db.execute("SELECT dest_path FROM handled WHERE rule_id=?", (rule_id,)).fetchall()
+        return {row["dest_path"].lower() for row in rows}
 
     def forget_rule(self, rule_id: str) -> int:
         """Drop a rule's file memory (on delete, or "Reset history"). Returns rows removed."""
