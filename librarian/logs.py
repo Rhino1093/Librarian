@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import platform
 import sys
 import threading
@@ -18,7 +17,7 @@ import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Iterable
 
 from librarian import APP_VERSION, paths
 

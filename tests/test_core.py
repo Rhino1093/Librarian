@@ -12,7 +12,7 @@ import threading
 import time
 import unittest
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Must be set before librarian.paths is used anywhere.

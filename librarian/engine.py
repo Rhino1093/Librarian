@@ -26,7 +26,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Dict, Iterator, List, Mapping, Optional, Set
+from typing import Callable, Iterator, List, Mapping, Optional, Set
 
 from librarian import naming, paths, system
 from librarian.ledger import Ledger
